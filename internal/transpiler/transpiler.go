@@ -63,6 +63,9 @@ func (t *Transpiler) Run() (*Result, error) {
 		return nil, fmt.Errorf("creating transpiled dir: %w", err)
 	}
 
+	// Keep only files whose generated modules were written successfully.
+	generatedFiles := make([]string, 0, len(phpFiles))
+
 	// 3. Process each file
 	p := parser.New()
 	trans := transformer.New()
@@ -124,27 +127,22 @@ func (t *Transpiler) Run() (*Result, error) {
 		}
 
 		result.FilesGenerated++
+		generatedFiles = append(generatedFiles, relPath)
 
 		if t.config.Verbose {
 			fmt.Printf("  -> %s\n", outPath)
 		}
 	}
 
-	// 3.5 Generate registry.js
+	// 3.5 Generate registry.js. JSON string literals keep valid filenames safe.
 	registryCode := "export default async function loadModule(path) {\n  switch(path) {\n"
-	for _, phpFile := range phpFiles {
-		relPath, _ := filepath.Rel(t.config.InputDir, phpFile)
-		jsPath := t.outputPath(relPath, "")
-		jsPath = strings.ReplaceAll(jsPath, "\\", "/") // Ensure forward slashes
-		// Remove leading slash if any
+	for _, relPath := range generatedFiles {
+		jsPath := filepath.ToSlash(t.outputPath(relPath, ""))
 		jsPath = strings.TrimPrefix(jsPath, "/")
-		
-		// The transpiled code might request the original php file name, or the js file name.
-		// We'll support both the PHP path and the JS path.
-		phpPath := strings.ReplaceAll(relPath, "\\", "/")
-		
-		registryCode += fmt.Sprintf("    case '%s': return await import('./%s');\n", phpPath, jsPath)
-		registryCode += fmt.Sprintf("    case '%s': return await import('./%s');\n", jsPath, jsPath)
+		phpPath := filepath.ToSlash(relPath)
+
+		registryCode += fmt.Sprintf("    case %s: return await import(%s);\n", jsStringLiteral(phpPath), jsStringLiteral("./"+jsPath))
+		registryCode += fmt.Sprintf("    case %s: return await import(%s);\n", jsStringLiteral(jsPath), jsStringLiteral("./"+jsPath))
 	}
 	registryCode += "    default: return null;\n  }\n}\n"
 	if err := t.writeOutput(filepath.Join(transpiledDir, "registry.js"), registryCode); err != nil {
